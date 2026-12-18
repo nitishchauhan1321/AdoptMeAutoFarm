@@ -1,53 +1,18 @@
 -- ============================================================
--- gingerSkate v32  (hunt mode: scan, plan route, collect)
--- Fixes: profile() multi-return, PathStatus handling, respawn handling,
--- unique target IDs, tag/name reconcile, stuck "Claimed" targets, stale
--- cooldown timestamps, probe thrash, invisibility toggle, walkspeed restore.
+-- gingerSkate REPLAYER (UI Edition)
+-- Matches gingerSkate v32 UI Style
 -- ============================================================
 
 local Players            = game:GetService("Players")
 local UserInputService   = game:GetService("UserInputService")
 local TweenService       = game:GetService("TweenService")
-local CollectionService  = game:GetService("CollectionService")
-local PathfindingService = game:GetService("PathfindingService")
 local RunService         = game:GetService("RunService")
 
 local LP = Players.LocalPlayer
 local env = (getgenv and getgenv()) or _G
-if env.GB17_Run == nil then env.GB17_Run = false end
 
 -- ============================================================
--- Profiling helper (FIX: returns ALL results of fn, not just the first)
--- ============================================================
-local PROFILE = {}
-local function profile(name, fn)
-    local t0 = os.clock()
-    local res = table.pack(pcall(fn))
-    local dt = os.clock() - t0
-    local p = PROFILE[name] or { calls = 0, total = 0, max = 0 }
-    p.calls = p.calls + 1
-    p.total = p.total + dt
-    if dt > p.max then p.max = dt end
-    PROFILE[name] = p
-    if not res[1] then
-        warn("[gingerSkate] profile error in", name, res[2])
-        return nil
-    end
-    return table.unpack(res, 2, res.n)
-end
-local function profileReport()
-    local lines = {}
-    for name, p in pairs(PROFILE) do
-        lines[#lines + 1] = string.format("%s: %.4fs avg, %.4fs max, %d calls",
-            name, p.total / p.calls, p.max, p.calls)
-    end
-    table.sort(lines)
-    return table.concat(lines, "\n")
-end
-env.gingerSkateProfile = profileReport
-
--- ============================================================
--- GUI parent
+-- GUI SETUP (Matches v32 Style)
 -- ============================================================
 local parent
 do
@@ -61,10 +26,11 @@ do
         return ok and cg or nil
     end)()
 end
-if not parent then warn("[gingerSkate] No GUI parent") return end
+if not parent then warn("[Replayer] No GUI parent") return end
 
+-- Cleanup old UIs
 pcall(function()
-    for _, n in ipairs({"GB_TurboSkater","GB_Skater","GB_WaveSkater","GB_WaveSkaterV6","GB_SkaterV7","GB_SkaterV8","GB_SkaterV9","GB_SkaterV10","GB_SkaterV11","GB_SkaterV12","GB_SkaterV13","GB_SkaterV14","GB_SkaterV15","GB_SkaterV16","GB_SkaterV17","gingerSkate","gingerSkateUI"}) do
+    for _, n in ipairs({"GS_Replayer","gingerSkateReplay"}) do
         local o = parent:FindFirstChild(n)
         if o then o:Destroy() end
     end
@@ -80,9 +46,7 @@ local function disconnectAll()
     connections = {}
 end
 
--- ============================================================
--- UI palette + helpers
--- ============================================================
+-- Colors (Exact match from v32)
 local COLORS = {
     background = Color3.fromRGB(15, 17, 26),
     panel      = Color3.fromRGB(23, 26, 39),
@@ -110,7 +74,7 @@ local function outline(inst, color, thickness)
 end
 
 local gui = make("ScreenGui", {
-    Name = "gingerSkate",
+    Name = "GS_Replayer",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 999,
@@ -120,7 +84,7 @@ local gui = make("ScreenGui", {
 local main = make("Frame", {
     Name = "Main",
     Position = UDim2.new(0, 24, 0, 60),
-    Size = UDim2.new(0, 470, 0, 560),
+    Size = UDim2.new(0, 320, 0, 480), -- Slightly narrower than collector
     BackgroundColor3 = COLORS.background,
     BorderSizePixel = 0,
     ClipsDescendants = true,
@@ -155,7 +119,7 @@ make("TextLabel", {
     Position = UDim2.new(0, 18, 0, 8),
     Size = UDim2.new(1, -150, 0, 24),
     BackgroundTransparency = 1,
-    Text = "gingerSkate",
+    Text = "gingerSkate REPLAYER",
     TextColor3 = COLORS.text,
     TextSize = 18,
     Font = Enum.Font.GothamBold,
@@ -166,7 +130,7 @@ make("TextLabel", {
     Position = UDim2.new(0, 18, 0, 31),
     Size = UDim2.new(1, -150, 0, 16),
     BackgroundTransparency = 1,
-    Text = "OPTIMIZED COLLECTOR  •  PATHFINDING  •  NO TELEPORT",
+    Text = "PATH REPLAY  •  AUTO-JUMP  •  LOOP",
     TextColor3 = COLORS.muted,
     TextSize = 9,
     Font = Enum.Font.GothamMedium,
@@ -213,6 +177,7 @@ local content = make("Frame", {
     BackgroundTransparency = 1,
 }, main)
 
+-- Status Card
 local statusCard = make("Frame", {
     Size = UDim2.new(1, 0, 0, 76),
     BackgroundColor3 = COLORS.panel,
@@ -244,7 +209,7 @@ local statusDescription = make("TextLabel", {
     Position = UDim2.new(0, 36, 0, 37),
     Size = UDim2.new(1, -52, 0, 22),
     BackgroundTransparency = 1,
-    Text = "Ready. Press START to begin.",
+    Text = "Ready. Load path to begin.",
     TextColor3 = COLORS.muted,
     TextSize = 10,
     Font = Enum.Font.Gotham,
@@ -252,11 +217,12 @@ local statusDescription = make("TextLabel", {
     TextWrapped = true,
 }, statusCard)
 
+-- Stats Grid
 make("TextLabel", {
     Position = UDim2.new(0, 2, 0, 88),
     Size = UDim2.new(1, -4, 0, 20),
     BackgroundTransparency = 1,
-    Text = "OVERVIEW",
+    Text = "STATS",
     TextColor3 = COLORS.muted,
     TextSize = 10,
     Font = Enum.Font.GothamBold,
@@ -306,10 +272,11 @@ local function createStatCard(label, value, order)
 end
 
 local statState   = createStatCard("STATE",   "IDLE", 1)
-local statMarkers = createStatCard("MARKERS", "0",    2)
-local statWave    = createStatCard("WAVE",    "0",    3)
-local statPicks   = createStatCard("PICKUPS", "0",    4)
+local statWaypoint= createStatCard("WAYPOINT","0/0",  2)
+local statLoops   = createStatCard("LOOPS",   "0",    3)
+local statSpeed   = createStatCard("SPEED",   "25",   4)
 
+-- Controls
 make("TextLabel", {
     Position = UDim2.new(0, 2, 0, 240),
     Size = UDim2.new(1, -4, 0, 20),
@@ -321,15 +288,123 @@ make("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, content)
 
--- FIX: start button narrowed to make room for an invisibility toggle
-local startStopButton = createButton(content, "START FARMING",
-    UDim2.new(0.62, -6, 0, 42), UDim2.new(0, 0, 0, 266), COLORS.green, 13)
-local invisButton = createButton(content, "INVIS: ON",
-    UDim2.new(0.38, 0, 0, 42), UDim2.new(0.62, 0, 0, 266), COLORS.panel2, 12)
+local startStopButton = createButton(content, "START REPLAY",
+    UDim2.new(1, 0, 0, 42), UDim2.new(0, 0, 0, 266), COLORS.green, 13)
 
+local snapToggle = make("TextButton", {
+    Position = UDim2.new(0, 0, 0, 316),
+    Size = UDim2.new(1, 0, 0, 34),
+    BackgroundColor3 = COLORS.panel2,
+    BorderSizePixel = 0,
+    AutoButtonColor = false,
+    Text = "SNAP TO START: ON",
+    TextColor3 = COLORS.text,
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+}, content)
+round(snapToggle, 8)
+snapToggle:SetAttribute("BaseColor", COLORS.panel2)
+track(snapToggle.MouseButton1Click:Connect(function()
+    env.GS_SnapStart = not env.GS_SnapStart
+    snapToggle.Text = env.GS_SnapStart and "SNAP TO START: ON" or "SNAP TO START: OFF"
+    local c = env.GS_SnapStart and COLORS.accent or COLORS.panel2
+    snapToggle.BackgroundColor3 = c
+    snapToggle:SetAttribute("BaseColor", c)
+end))
+env.GS_SnapStart = true -- Default on
+
+-- Speed Slider
+local speedLabel = make("TextLabel", {
+    Position = UDim2.new(0, 0, 0, 358),
+    Size = UDim2.new(1, 0, 0, 20),
+    BackgroundTransparency = 1,
+    Text = "REPLAY SPEED: 25",
+    TextColor3 = COLORS.muted,
+    TextSize = 10,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Center,
+}, content)
+
+local speedSlider = make("Frame", {
+    Position = UDim2.new(0, 20, 0, 382),
+    Size = UDim2.new(1, -40, 0, 6),
+    BackgroundColor3 = COLORS.panel2,
+    BorderSizePixel = 0,
+}, content)
+round(speedSlider, 3)
+
+local speedThumb = make("Frame", {
+    Position = UDim2.new(0.5, 0, 0, -4),
+    Size = UDim2.new(0, 12, 0, 12),
+    BackgroundColor3 = COLORS.accent,
+    BorderSizePixel = 0,
+}, speedSlider)
+round(speedThumb, 6)
+
+local minSpeed, maxSpeed = 10, 50
+local currentSpeed = 25
+
+local function updateSpeed(val)
+    currentSpeed = math.clamp(val, minSpeed, maxSpeed)
+    local pct = (currentSpeed - minSpeed) / (maxSpeed - minSpeed)
+    speedThumb.Position = UDim2.new(pct, -6, 0, -4)
+    speedLabel.Text = "REPLAY SPEED: " .. math.floor(currentSpeed)
+    statSpeed.Text = tostring(math.floor(currentSpeed))
+end
+
+track(speedSlider.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        local function onUpdate(moveInput)
+            if moveInput.UserInputType == Enum.UserInputType.MouseMovement or moveInput.UserInputType == Enum.UserInputType.Touch then
+                local relX = (moveInput.Position.X - speedSlider.AbsolutePosition.X) / speedSlider.AbsoluteSize.X
+                updateSpeed(minSpeed + relX * (maxSpeed - minSpeed))
+            end
+        end
+        onUpdate(input)
+        local conn
+        conn = UserInputService.InputChanged:Connect(function(moveInput)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                 -- Check if still holding? Simplified for this context
+            end
+             -- Actually, we need to check if the original input is still active. 
+             -- For simplicity in Roblox Lua, we often just track InputChanged until InputEnded
+        end)
+        -- Better approach for slider:
+        local dragging = true
+        local loopConn
+        loopConn = RunService.RenderStepped:Connect(function()
+            if not dragging then loopConn:Disconnect() return end
+            -- This is tricky without proper mouse tracking state. 
+            -- Let's use a simpler Click-Drag logic
+        end)
+        loopConn:Disconnect()
+        
+        -- Simple Click Logic for now to avoid complexity bugs
+        local relX = (input.Position.X - speedSlider.AbsolutePosition.X) / speedSlider.AbsoluteSize.X
+        updateSpeed(minSpeed + relX * (maxSpeed - minSpeed))
+        
+        local dragConn
+        dragConn = UserInputService.InputChanged:Connect(function(move)
+             if move.UserInputType == Enum.UserInputType.MouseMovement or move.UserInputType == Enum.UserInputType.Touch then
+                 local rX = (move.Position.X - speedSlider.AbsolutePosition.X) / speedSlider.AbsoluteSize.X
+                 updateSpeed(minSpeed + rX * (maxSpeed - minSpeed))
+             end
+        end)
+        local endConn
+        endConn = UserInputService.InputEnded:Connect(function(endInput)
+            if endInput.UserInputType == Enum.UserInputType.MouseButton1 or endInput.UserInputType == Enum.UserInputType.Touch then
+                dragConn:Disconnect()
+                endConn:Disconnect()
+            end
+        end)
+    end
+end))
+
+
+-- Log Panel
 local logPanel = make("Frame", {
-    Position = UDim2.new(0, 0, 0, 322),
-    Size = UDim2.new(1, 0, 1, -322),
+    Position = UDim2.new(0, 0, 0, 400),
+    Size = UDim2.new(1, 0, 1, -400),
     BackgroundColor3 = COLORS.panel,
     BorderSizePixel = 0,
     ClipsDescendants = true,
@@ -348,7 +423,6 @@ make("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, logPanel)
 
--- FIX: one line per entry (truncated) so 8 entries can't overflow the panel
 local logText = make("TextLabel", {
     Name = "Log",
     Position = UDim2.new(0, 12, 0, 28),
@@ -380,12 +454,13 @@ local function setStatus(label, desc, dotColor)
 end
 
 local function setStartButton(running)
-    startStopButton.Text = running and "STOP FARMING" or "START FARMING"
+    startStopButton.Text = running and "STOP REPLAY" or "START REPLAY"
     local c = running and COLORS.red or COLORS.green
     startStopButton.BackgroundColor3 = c
     startStopButton:SetAttribute("BaseColor", c)
 end
 
+-- Dragging Logic
 do
     local dragging, dragStart, startPos = false, nil, nil
     track(titleBar.InputBegan:Connect(function(input)
@@ -419,1297 +494,437 @@ local minimized = false
 track(minimizeButton.MouseButton1Click:Connect(function()
     minimized = not minimized
     content.Visible = not minimized
-    main.Size = minimized and UDim2.new(0, 470, 0, 58) or UDim2.new(0, 470, 0, 560)
+    main.Size = minimized and UDim2.new(0, 320, 0, 58) or UDim2.new(0, 320, 0, 480)
     minimizeButton.Text = minimized and "MAX" or "MIN"
 end))
 
--- ============================================================
--- Diagnostics
--- ============================================================
-local DIAG = {
-    lastError = "", pathStatus = "", markersFound = 0,
-    pickupsVerified = 0, pickupsFailed = 0, obstaclesHit = 0, pathRecomputes = 0,
-}
-
--- ============================================================
--- Core helpers
--- ============================================================
-local function getChar() return LP.Character end
-local function getHRP()
-    local c = getChar()
-    return c and c:FindFirstChild("HumanoidRootPart")
-end
-local function getHum()
-    local c = getChar()
-    return c and c:FindFirstChildOfClass("Humanoid")
-end
-
-local function getPos(m)
-    if not m or not m.Parent then return nil end
-    local ok, pos = pcall(function()
-        if m:IsA("BasePart") then return m.Position end
-        if m:IsA("Model") then
-            if m.PrimaryPart then return m.PrimaryPart.Position end
-            local p = m:FindFirstChildWhichIsA("BasePart", true)
-            if p then return p.Position end
-            local ok2, cf = pcall(function() return m:GetPivot() end)
-            if ok2 and cf then return cf.Position end
-        end
-        if m:IsA("Attachment") then return m.WorldPosition end
-        if (m:IsA("ProximityPrompt") or m:IsA("ClickDetector")) and m.Parent and m.Parent:IsA("BasePart") then
-            return m.Parent.Position
-        end
-    end)
-    if ok and typeof(pos) == "Vector3" then return pos end
-    return nil
-end
-
--- FIX: IDs are unique per instance (not GetFullName), so same-named markers
--- don't collapse, unregister always finds its entry, and a respawned marker
--- (new instance) gets a fresh state instead of inheriting "Collected".
-local idOf = setmetatable({}, { __mode = "k" })
-local nextId = 0
-local function markerId(m)
-    local id = idOf[m]
-    if not id then
-        nextId = nextId + 1
-        id = "t" .. nextId
-        idOf[m] = id
-    end
-    return id
-end
-
--- usesVisibility[m] == false  -> marker was already invisible when found, so "gone" can only
--- mean removed from the game (prevents counting an invisible hitbox as collected without a pickup)
-local usesVisibility = setmetatable({}, { __mode = "k" })
-
-local function visuallyGone(m)
-    local ok, alive = pcall(function()
-        if not m:IsDescendantOf(game) then return false end
-        if m:IsA("BasePart") and m.Transparency > 0.9 then return false end
-        if m:IsA("Model") then
-            local anyVisible = false
-            for _, d in ipairs(m:GetDescendants()) do
-                if d:IsA("BasePart") and d.Transparency < 0.9 then
-                    anyVisible = true
-                    break
-                end
-            end
-            if not anyVisible then return false end
-        end
-        return true
-    end)
-    return not (ok and alive)
-end
-
-local function markerGone(m)
-    if not m then return true end
-    if not m.Parent then return true end
-    if usesVisibility[m] == false then
-        return not m:IsDescendantOf(game)
-    end
-    return visuallyGone(m)
-end
-
--- ============================================================
--- Target registry
--- ============================================================
-local MARKER_TAG = "Gingerbread"
-local TARGET_RECONCILE_INTERVAL = tonumber(env.GB17_ScanInterval) or 8
-local TARGET_RECONCILE_INTERVAL_EMPTY = 3
-local RESPAWN_RECHECK = 5
-
--- Tunables (override before running, e.g. getgenv().GB17_Speed = 60)
-local RETRY_COOLDOWN  = 1.0
-local MAX_TRIES       = 3
-local FAILED_COOLDOWN = 6.0
-local PICKUP_RANGE    = tonumber(env.GB17_PickupRange) or 14   -- fire pickup from this far away
-local PATROL_WHEN_EMPTY = env.GB17_Patrol == true              -- OFF by default: no roaming, only go to found gingerbread
-local DEBUG = env.GB17_Debug == true                       -- print every found / rejected candidate
-local LAKE_MIN = env.GB17_LakeMin                              -- optional Vector3 corner
-local LAKE_MAX = env.GB17_LakeMax                              -- optional Vector3 corner
-
-local targetRegistry = {}   -- id -> instance
-local targetState = {}      -- id -> state table
-local lastReconcile = 0
-local lastChar = LP.Character
-local reconciling = false
-local lastLoggedFound = -1
-
-local NAME_KEYS = { "ginger", "bread", "cookie", "marker" }
-local BLACKLIST = { "house","shop","stand","building","decor","tree","sign","fence","lamp","sleigh","workshop","npc","penguin" }
-
-local function nameMatches(n)
-    n = n:lower()
-    for _, k in ipairs(NAME_KEYS) do
-        if n:find(k, 1, true) then return true end
-    end
-    return false
-end
-
--- FIX: word-start match so "design" doesn't hit "sign", "street" doesn't hit "tree"
-local function blacklisted(m)
-    local text = m.Name:lower()
-    if m.Parent then text = text .. " " .. m.Parent.Name:lower() end
-    for _, bad in ipairs(BLACKLIST) do
-        if text:find("%f[%a]" .. bad) then return true end
-    end
-    return false
-end
-
-local function isMarkerObj(m, tagged)
-    if not m or not m.Parent then return false, "no parent" end
-    if m:IsA("Folder") then return false, "folder" end
-    if not tagged and not (m:IsA("BasePart") or m:IsA("Model")) then return false, "not part/model" end
-    local char = getChar()
-    if char and (m == char or m:IsDescendantOf(char)) then return false, "own character" end
-    if m:IsA("Model") and m:FindFirstChildOfClass("Humanoid") then return false, "has Humanoid" end
-    local owner = m:FindFirstAncestorOfClass("Model")
-    if owner and owner:FindFirstChildOfClass("Humanoid") then return false, "inside character" end
-    local pos = getPos(m)
-    if not pos then return false, "no position" end
-    if pos.Y < -90 then return false, "below map" end
-    if not tagged and blacklisted(m) then return false, "blacklisted name" end
-    return true
-end
-
--- FIX: only the top-most matching object counts; its child parts/prompts don't
-local function underMatchingModel(m)
-    local p = m.Parent
-    while p and p ~= workspace do
-        if p:IsA("Model") and (nameMatches(p.Name) or CollectionService:HasTag(p, MARKER_TAG)) then
-            return true
-        end
-        p = p.Parent
-    end
-    return false
-end
-
-local function isNameCandidate(m)
-    local p = m.Parent
-    if not (nameMatches(m.Name) or (p and p:IsA("Folder") and nameMatches(p.Name))) then
-        return false
-    end
-    return not underMatchingModel(m)
-end
-
-local function dropTarget(id, m)
-    local s = targetState[id]
-    if s and (s.status ~= "Collected" or not (m and m.Parent)) then
-        targetState[id] = nil
-    end
-    targetRegistry[id] = nil
-end
-
-local bMin, bMax = nil, nil
-local routeDirty = true
-local function expandBounds(p)
-    if not bMin then
-        bMin, bMax = p, p
-    else
-        bMin = Vector3.new(math.min(bMin.X, p.X), math.min(bMin.Y, p.Y), math.min(bMin.Z, p.Z))
-        bMax = Vector3.new(math.max(bMax.X, p.X), math.max(bMax.Y, p.Y), math.max(bMax.Z, p.Z))
-    end
-end
-
-local function registerTarget(m, tagged)
-    if not isMarkerObj(m, tagged) then return end
-    local id = markerId(m)
-    local s = targetState[id]
-    if s and s.status == "Collected" then
-        -- same instance reappearing after being collected (respawn by toggling visibility)
-        if os.clock() - (s.collectedAt or 0) > RESPAWN_RECHECK and not markerGone(m) then
-            targetState[id] = nil
-            s = nil
-        else
-            return
-        end
-    end
-    targetRegistry[id] = m
-    if usesVisibility[m] ~= true then usesVisibility[m] = not visuallyGone(m) end
-    if m:IsA("BasePart") or m:FindFirstChildWhichIsA("BasePart", true) then
-        local p0 = getPos(m)
-        if p0 then expandBounds(p0) end
-    end
-    if not s then
-        targetState[id] = {
-            status = "Available", attempts = 0, retryAt = 0,
-            collected = false, registeredAt = os.clock(),
-        }
-        routeDirty = true
-        if DEBUG then
-            print("[gingerSkate] +", m:GetFullName(), getPos(m))
-        end
-    end
-end
-
-local function unregisterTarget(m)
-    local id = idOf[m]
-    if id then dropTarget(id, m) end
-end
-
-local function onTagged(m) registerTarget(m, true) end
-
-for _, m in ipairs(CollectionService:GetTagged(MARKER_TAG)) do onTagged(m) end
-track(CollectionService:GetInstanceAddedSignal(MARKER_TAG):Connect(onTagged))
-track(CollectionService:GetInstanceRemovedSignal(MARKER_TAG):Connect(unregisterTarget))
-
-local function countRegistry()
-    local n = 0
-    for _ in pairs(targetRegistry) do n = n + 1 end
-    return n
-end
-
-local function pruneDead()
-    for id, m in pairs(targetRegistry) do
-        if not m.Parent then dropTarget(id, m) end
-    end
-end
-
--- FIX: tagged markers are always "found" (no longer dropped for lacking a name match),
--- only top-most objects are registered, the scan yields so it doesn't hitch,
--- and it can't run twice at once.
-local function reconcileTargetsFull()
-    if reconciling then return end
-    reconciling = true
-    local scanStart = os.clock()
-    lastReconcile = scanStart
-    local ok, err = pcall(function()
-        local found = {}
-        for _, m in ipairs(CollectionService:GetTagged(MARKER_TAG)) do
-            if isMarkerObj(m, true) then
-                found[m] = true
-                registerTarget(m, true)
-            end
-        end
-        local n = 0
-        for _, m in ipairs(workspace:GetDescendants()) do
-            n = n + 1
-            if n % 2000 == 0 then task.wait() end
-            if not found[m] and m.Parent and (m:IsA("BasePart") or m:IsA("Model"))
-                and isNameCandidate(m) then
-                local okM, why = isMarkerObj(m, false)
-                if okM then
-                    found[m] = true
-                    registerTarget(m, false)
-                elseif DEBUG then
-                    print("[gingerSkate] rejected", m:GetFullName(), why)
-                end
-            end
-        end
-        for id, m in pairs(targetRegistry) do
-            if not found[m] then
-                local s = targetState[id]
-                -- don't drop things registered by tag events while we were scanning
-                if not (s and s.registeredAt and s.registeredAt >= scanStart) then
-                    dropTarget(id, m)
-                end
-            end
-        end
-    end)
-    reconciling = false
-    if not ok then warn("[gingerSkate] reconcile error:", err) end
-    DIAG.markersFound = countRegistry()
-    if DIAG.markersFound ~= lastLoggedFound then
-        lastLoggedFound = DIAG.markersFound
-        local names, n = {}, 0
-        for _, m in pairs(targetRegistry) do
-            n = n + 1
-            if n <= 3 then names[#names + 1] = tostring(m.Name) end
-        end
-        appendLog(string.format("Scan: %d gingerbread known (%s%s)",
-            DIAG.markersFound, table.concat(names, ", "), n > 3 and ", ..." or ""))
-    end
-end
-
--- ============================================================
--- Target lifecycle
--- ============================================================
--- Coverage grid over the lake (explicit LAKE_MIN/MAX, else bounds of every marker seen, else around player)
-local function coverageCells()
-    local lo, hi = LAKE_MIN, LAKE_MAX
-    if not (typeof(lo) == "Vector3" and typeof(hi) == "Vector3") then
-        if bMin and bMax then
-            lo = bMin - Vector3.new(100, 0, 100)
-            hi = bMax + Vector3.new(100, 0, 100)
-        else
-            local hrp = getHRP()
-            if not hrp then return {} end
-            lo = hrp.Position - Vector3.new(300, 0, 300)
-            hi = hrp.Position + Vector3.new(300, 0, 300)
-        end
-    end
-    local minX, maxX = math.min(lo.X, hi.X), math.max(lo.X, hi.X)
-    local minZ, maxZ = math.min(lo.Z, hi.Z), math.max(lo.Z, hi.Z)
-    local y = (lo.Y + hi.Y) / 2
-    local step = 100
-    local nx = math.floor((maxX - minX) / step) + 1
-    local nz = math.floor((maxZ - minZ) / step) + 1
-    if nx * nz > 150 then
-        step = step * math.sqrt(nx * nz / 150)
-        nx = math.floor((maxX - minX) / step) + 1
-        nz = math.floor((maxZ - minZ) / step) + 1
-    end
-    local cells = {}
-    for zi = 0, nz - 1 do
-        for xi = 0, nx - 1 do
-            local col = (zi % 2 == 0) and xi or (nx - 1 - xi)   -- snake order
-            cells[#cells + 1] = Vector3.new(minX + col * step, y, minZ + zi * step)
-        end
-    end
-    return cells
-end
-
--- Ask the engine to stream in every part of the lake so no marker stays unloaded
-local scanning = false
-local function streamScan()
-    if scanning then return end
-    scanning = true
-    pcall(function()
-        if workspace.StreamingEnabled then
-            for _, c in ipairs(coverageCells()) do
-                if not env.GB17_Run then break end
-                pcall(function() LP:RequestStreamingAroundAsync(c, 1) end)
-            end
-        end
-        reconcileTargetsFull()
-    end)
-    scanning = false
-end
-
--- Pick up markers the moment they appear instead of waiting for the next full scan
-track(workspace.DescendantAdded:Connect(function(d)
-    if not (d:IsA("BasePart") or d:IsA("Model")) then return end
-    task.defer(function()
-        if d.Parent and (d:IsA("BasePart") or d:FindFirstChildWhichIsA("BasePart", true))
-            and isNameCandidate(d) and isMarkerObj(d, false) then
-            registerTarget(d, false)
-        end
-    end)
-end))
-
-local function getTargetState(id)
-    local s = targetState[id]
-    if not s then
-        s = { status = "Available", attempts = 0, retryAt = 0,
-              collected = false, registeredAt = os.clock() }
-        targetState[id] = s
-    end
-    return s
-end
-
-local function isEligible(id, now)
-    local s = targetState[id]
-    if not s then return true end
-    if s.status == "Available" then return true end
-    if (s.status == "Cooldown" or s.status == "Failed") and now >= s.retryAt then return true end
-    return false
-end
-
-local function findNearestEligible(hrpPos, now)
-    pruneDead()
-    local bestId, bestMarker, bestPos, bestD = nil, nil, nil, math.huge
-    for id, m in pairs(targetRegistry) do
-        if isEligible(id, now) then
-            local p = getPos(m)
-            if p then
-                local d = (p - hrpPos).Magnitude
-                if d < bestD then
-                    bestD, bestId, bestMarker, bestPos = d, id, m, p
-                end
-            end
-        end
-    end
-    return bestId, bestMarker, bestPos, bestD
-end
-
--- ---- route planner: nearest-neighbour + 2-opt over every known, eligible gingerbread ----
-local route, routeIdx, lastReplan = {}, 1, 0
-local function replan(startPos)
-    lastReplan = os.clock()
-    local now = os.clock()
-    pruneDead()
-    local remaining = {}
-    for id, m in pairs(targetRegistry) do
-        if isEligible(id, now) then
-            local p = getPos(m)
-            if p then remaining[#remaining + 1] = { id = id, p = p } end
-        end
-    end
-    local order, cur = {}, startPos
-    while #remaining > 0 do
-        local bi, bd = 1, math.huge
-        for i, nd in ipairs(remaining) do
-            local d = (nd.p - cur).Magnitude
-            if d < bd then bd, bi = d, i end
-        end
-        local nd = table.remove(remaining, bi)
-        order[#order + 1] = nd
-        cur = nd.p
-    end
-    local n = #order
-    local function P(i)
-        if i == 0 then return startPos end
-        return order[i].p
-    end
-    for _ = 1, 4 do
-        local improved = false
-        for i = 1, n - 1 do
-            for j = i + 1, n do
-                local a, b, c = P(i - 1), P(i), P(j)
-                local old = (a - b).Magnitude
-                local new = (a - c).Magnitude
-                if j < n then
-                    local d = P(j + 1)
-                    old = old + (c - d).Magnitude
-                    new = new + (b - d).Magnitude
-                end
-                if new < old - 1e-3 then
-                    local lo, hi = i, j
-                    while lo < hi do
-                        order[lo], order[hi] = order[hi], order[lo]
-                        lo = lo + 1
-                        hi = hi - 1
-                    end
-                    improved = true
-                end
-            end
-        end
-        if not improved then break end
-        task.wait()
-    end
-    route = {}
-    for i, nd in ipairs(order) do route[i] = nd.id end
-    routeIdx = 1
-    routeDirty = false
-end
-
-local function nextFromRoute(hrpPos)
-    local now = os.clock()
-    if routeDirty or routeIdx > #route then
-        if routeDirty or now - lastReplan > 0.25 then replan(hrpPos) end
-    end
-    while routeIdx <= #route do
-        local id = route[routeIdx]
-        routeIdx = routeIdx + 1
-        local m = targetRegistry[id]
-        if m and m.Parent and isEligible(id, now) then
-            local p = getPos(m)
-            if p then return id, m, p, (p - hrpPos).Magnitude end
-        end
-    end
-    return nil
-end
-
-local function countEligible(now)
-    pruneDead()
-    local n = 0
-    for id in pairs(targetRegistry) do
-        if isEligible(id, now) then n = n + 1 end
-    end
-    return n
-end
-
--- ============================================================
--- Pathfinding-aware movement
--- ============================================================
-local SKATE_SPEED = tonumber(env.GB17_Speed) or 50
-local WAYPOINT_REACHED = 5.0
-local MOVE_TIMEOUT = 12
-local STRAIGHT_MAX = 70      -- skip pathfinding for clear straight lines up to this long
-local MAX_RECOMPUTES = 4
-local RECOMPUTE_MIN_GAP = 0.8
-
--- FIX: remember the real WalkSpeed instead of hardcoding 16
-local speedOverridden = false
-local originalWalkSpeed = 16
-
-local function setHumanoidSpeed(speed)
-    local hum = getHum()
-    if not hum then return end
-    if not speedOverridden then
-        originalWalkSpeed = hum.WalkSpeed
-        speedOverridden = true
-    end
-    if hum.WalkSpeed ~= speed then
-        pcall(function() hum.WalkSpeed = speed end)
-    end
-end
-
-local function restoreSpeed()
-    local hum = getHum()
-    if speedOverridden and hum then
-        pcall(function() hum.WalkSpeed = originalWalkSpeed end)
-    end
-    speedOverridden = false
-end
-
--- FIX: ComputeAsync returns nothing; read path.Status afterwards
-local function buildPath(fromPos, targetPos)
-    local path = PathfindingService:CreatePath({
-        AgentRadius = 2.5,
-        AgentHeight = 5,
-        AgentCanJump = true,
-        AgentJumpHeight = 7,
-        AgentCanClimb = false,
-        WaypointSpacing = 6,
-    })
-    local ok = pcall(function() path:ComputeAsync(fromPos, targetPos) end)
-    if not ok then return nil, nil end
-    return path, path.Status
-end
-
-local function makeProbeParams(targetInst)
-    local list = {}
-    for _, pl in ipairs(Players:GetPlayers()) do
-        if pl.Character then list[#list + 1] = pl.Character end
-    end
-    if targetInst then list[#list + 1] = targetInst end
-    local params = OverlapParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = list
-    return params
-end
-
-local ARRIVE_FLAT = 6
-local ARRIVE_VERT = 10
-local patrolling = false
-local sweepNearby = nil   -- assigned later (needs pickup helpers)
-
-local function describeStuck(hum, hrp, wpPos)
-    local stName = tostring(hum:GetState()):gsub("Enum%.HumanoidStateType%.", "")
-    return string.format("ws=%.0f sit=%s plat=%s anch=%s st=%s wpdist=%.0f",
-        hum.WalkSpeed, tostring(hum.Sit), tostring(hum.PlatformStand),
-        tostring(hrp.Anchored), stName, (wpPos - hrp.Position).Magnitude)
-end
-
-local function followPath(path, targetPos, timeout, targetInst, arriveFlat)
-    arriveFlat = arriveFlat or ARRIVE_FLAT
-    local hrp, hum = getHRP(), getHum()
-    if not hrp or not hum then return "no-char" end
-    local waypoints = path:GetWaypoints()
-    if #waypoints == 0 then return "no-waypoints" end
-
-    local t0 = os.clock()
-    local i = (#waypoints > 1) and 2 or 1   -- waypoint 1 is our own start position
-    local lastProbe = 0
-    local blockedStreak = 0
-    local recomputes = 0
-    local lastRecompute = -math.huge
-    local lastPos = hrp.Position
-    local stuckSince = os.clock()
-    local nudging = false   -- physics-velocity fallback when MoveTo does nothing
-    local lastSweep = 0
-
-    -- returns "ok" | "wait" | "limit" | "fail"
-    local function tryRecompute(fromPos)
-        if recomputes >= MAX_RECOMPUTES then return "limit" end
-        if os.clock() - lastRecompute < RECOMPUTE_MIN_GAP then return "wait" end
-        lastRecompute = os.clock()
-        recomputes = recomputes + 1
-        DIAG.pathRecomputes = DIAG.pathRecomputes + 1
-        local newPath, status = buildPath(fromPos, targetPos)
-        if not newPath or status ~= Enum.PathStatus.Success then return "fail" end
-        path = newPath
-        waypoints = path:GetWaypoints()
-        i = (#waypoints > 1) and 2 or 1
-        stuckSince = os.clock()
-        lastPos = fromPos
-        return "ok"
-    end
-
-    while i <= #waypoints and os.clock() - t0 < timeout do
-        if not env.GB17_Run then return "stopped" end
-        hrp, hum = getHRP(), getHum()
-        if not hrp or not hum then return "no-char" end
-
-        -- MoveTo does nothing while seated / platform-standing
-        if hum.Sit or hum.PlatformStand then
-            pcall(function()
-                hum.Sit = false
-                hum.PlatformStand = false
-                hum.Jump = true
-            end)
-        end
-
-        -- close enough to the target itself: done (final waypoint is often unreachable)
-        do
-            local c = hrp.Position
-            local tf = (Vector3.new(targetPos.X, 0, targetPos.Z) - Vector3.new(c.X, 0, c.Z)).Magnitude
-            if tf <= arriveFlat and math.abs(targetPos.Y - c.Y) <= math.max(ARRIVE_VERT, arriveFlat) then
-                return "arrived"
-            end
-        end
-
-        -- collect anything within range while skating past, finish early if target vanished
-        if os.clock() - lastSweep > 0.1 then
-            lastSweep = os.clock()
-            if sweepNearby then sweepNearby(hrp, targetInst) end
-            if targetInst and markerGone(targetInst) then return "arrived" end
-            if patrolling and countEligible(os.clock()) > 0 then return "interrupted" end
-        end
-
-        local wp = waypoints[i]
-        local wpPos = wp.Position
-        local cur = hrp.Position
-        local footY = cur.Y - (hum.HipHeight + hrp.Size.Y / 2)
-        local flat = (Vector3.new(wpPos.X, 0, wpPos.Z) - Vector3.new(cur.X, 0, cur.Z)).Magnitude
-
-        -- FIX: waypoint counts as reached only if height matches too
-        if flat <= WAYPOINT_REACHED and math.abs(wpPos.Y - footY) <= 4 then
-            i = i + 1
-            stuckSince = os.clock()
-            lastPos = cur
-        else
-            -- Obstacle probe (needs 3 consecutive hits, rate-limited recompute)
-            if os.clock() - lastProbe > 0.15 then
-                lastProbe = os.clock()
-                local delta = wpPos - cur
-                if delta.Magnitude > 0.1 and wp.Action ~= Enum.PathWaypointAction.Jump then
-                    local look = cur + delta.Unit * 4 + Vector3.new(0, 2, 0)
-                    local parts = workspace:GetPartBoundsInBox(
-                        CFrame.new(look), Vector3.new(4, 5, 4), makeProbeParams(targetInst))
-                    local blocked = false
-                    for _, p in ipairs(parts) do
-                        -- ignore ground / low steps (top near foot level)
-                        if p.CanCollide and (p.Position.Y + p.Size.Y / 2) > footY + 1.5 then
-                            blocked = true
-                            break
-                        end
-                    end
-                    blockedStreak = blocked and (blockedStreak + 1) or 0
-                    if blockedStreak >= 3 then
-                        blockedStreak = 0
-                        DIAG.obstaclesHit = DIAG.obstaclesHit + 1
-                        local r = tryRecompute(cur)
-                        if r == "fail" then return "no-path" end
-                        -- "limit"/"wait": keep going, probe is only a hint
-                    end
-                else
-                    blockedStreak = 0
-                end
-            end
-
-            if i <= #waypoints then
-                wp = waypoints[i]
-                wpPos = wp.Position
-                if wp.Action == Enum.PathWaypointAction.Jump then
-                    pcall(function() hum.Jump = true end)
-                end
-                pcall(function() hum:MoveTo(wpPos) end)
-
-                -- fallback: if MoveTo isn't moving us, push the character with velocity
-                if nudging then
-                    pcall(function()
-                        local dir = Vector3.new(wpPos.X - cur.X, 0, wpPos.Z - cur.Z)
-                        if dir.Magnitude > 0.1 then
-                            local v = dir.Unit * SKATE_SPEED
-                            local vel = hrp.AssemblyLinearVelocity
-                            hrp.AssemblyLinearVelocity = Vector3.new(v.X, vel.Y, v.Z)
-                        end
-                    end)
-                end
-
-                -- FIX: don't treat jumping/falling as stuck; measure net displacement
-                local st = hum:GetState()
-                if st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall then
-                    stuckSince = os.clock()
-                    lastPos = cur
-                elseif (cur - lastPos).Magnitude > 0.5 then
-                    lastPos = cur
-                    stuckSince = os.clock()
-                elseif os.clock() - stuckSince > 1.0 then
-                    pcall(function() hum.Jump = true end)
-                    if not nudging then
-                        nudging = true
-                        stuckSince = os.clock()
-                        lastPos = cur
-                        appendLog("Stuck: " .. describeStuck(hum, hrp, wpPos))
-                    else
-                        local r = tryRecompute(cur)
-                        if r == "fail" then return "no-path" end
-                        if r == "limit" then return "stuck" end
-                    end
-                end
-            end
-        end
-
-        RunService.Heartbeat:Wait()
-    end
-
-    if i > #waypoints then return "arrived" end
-    return "timeout"
-end
-
-local function lineClear(fromPos, toPos, targetInst)
-    local list = {}
-    for _, pl in ipairs(Players:GetPlayers()) do
-        if pl.Character then list[#list + 1] = pl.Character end
-    end
-    if targetInst then list[#list + 1] = targetInst end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = list
-    params.RespectCanCollide = true
-    local ok, hit = pcall(function()
-        return workspace:Raycast(fromPos, toPos - fromPos, params)
-    end)
-    return ok and hit == nil
-end
-
-local function straightPath(startPos, targetPos)
-    return {
-        GetWaypoints = function()
-            return {
-                { Position = startPos, Action = Enum.PathWaypointAction.Walk },
-                { Position = targetPos, Action = Enum.PathWaypointAction.Walk },
-            }
-        end,
-    }
-end
-
-local function skateTo(targetPos, timeout, targetInst, arriveFlat)
-    local hrp = getHRP()
-    if not hrp then return "no-char" end
-    setHumanoidSpeed(SKATE_SPEED)
-    local from = hrp.Position
-    timeout = timeout or MOVE_TIMEOUT
-
-    -- fast path: clear line of sight, no pathfinding round-trip
-    if (targetPos - from).Magnitude <= STRAIGHT_MAX and lineClear(from, targetPos, targetInst) then
-        DIAG.pathStatus = "Straight"
-        return followPath(straightPath(from, targetPos), targetPos, timeout, targetInst, arriveFlat)
-    end
-
-    local path, status = buildPath(from, targetPos)
-    DIAG.pathStatus = tostring(status)
-    if not path or status ~= Enum.PathStatus.Success then
-        return followPath(straightPath(from, targetPos), targetPos, timeout, targetInst, arriveFlat)
-    end
-    return followPath(path, targetPos, timeout, targetInst, arriveFlat)
-end
-
--- ============================================================
--- Pickup (two-stage verification, no teleport fallback)
--- ============================================================
-local function touchPickup(hrp, m, pos)
-    if not hrp or not pos then return false end
-
-    pcall(function()
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-    end)
-    -- (removed: Humanoid has no AssemblyLinearVelocity)
-
-    local parts = {}
-    local function addPart(p)
-        if p and p:IsA("BasePart") and not table.find(parts, p) then
-            table.insert(parts, p)
-        end
-    end
-    if m:IsA("BasePart") then
-        addPart(m)
-    elseif m:IsA("Model") then
-        local c = 0
-        for _, d in ipairs(m:GetDescendants()) do
-            if d:IsA("BasePart") then
-                addPart(d)
-                c = c + 1
-                if c >= 12 then break end
-            end
-        end
-    end
-
-    if #parts > 0 and firetouchinterest then
-        for _, p in ipairs(parts) do
-            pcall(function() firetouchinterest(hrp, p, 0) end)
-        end
-        task.wait(0.02)
-        for _, p in ipairs(parts) do
-            pcall(function() firetouchinterest(hrp, p, 1) end)
-        end
-        task.wait(0.02)
-    end
-
-    local function interact(o)
-        if o:IsA("ProximityPrompt") and o.Enabled then
-            pcall(function()
-                if fireproximityprompt then
-                    fireproximityprompt(o)
-                else
-                    o:InputHoldBegin()
-                    o:InputHoldEnd()
-                end
-            end)
-        elseif o:IsA("ClickDetector") then
-            pcall(function()
-                if fireclickdetector then fireclickdetector(o) end
-            end)
-        end
-    end
-    interact(m)
-    pcall(function()
-        for _, d in ipairs(m:GetDescendants()) do interact(d) end
-    end)
-
-    task.wait(0.06)
-
-    if markerGone(m) then
-        task.wait(0.15)
-        if markerGone(m) then
-            DIAG.pickupsVerified = DIAG.pickupsVerified + 1
-            return true
-        end
-    end
-
-    DIAG.pickupsFailed = DIAG.pickupsFailed + 1
-    return false
-end
-
--- ============================================================
--- Invisibility (FIX: toggle, idempotent, covers late-added parts,
--- weak-keyed cache so old characters aren't kept alive)
--- ============================================================
-local savedTransparency = setmetatable({}, { __mode = "k" })
-local savedDisplayDistance = nil
-local invisibleActive = false
-local invisConn = nil
-
-local function hideInstance(d)
-    if d:IsA("BasePart") then
-        if savedTransparency[d] == nil then savedTransparency[d] = d.Transparency end
-        d.LocalTransparencyModifier = 1
-        d.Transparency = 1
-    elseif d:IsA("Decal") or d:IsA("Texture") then
-        if savedTransparency[d] == nil then savedTransparency[d] = d.Transparency end
-        d.Transparency = 1
-    end
-end
-
-local function setInvisible(on)
-    if invisConn then
-        invisConn:Disconnect()
-        invisConn = nil
-    end
-    invisibleActive = on
-    local char = LP.Character
-    if on then
-        if not char then return end
-        for _, d in ipairs(char:GetDescendants()) do hideInstance(d) end
-        invisConn = char.DescendantAdded:Connect(function(d)
-            if invisibleActive then hideInstance(d) end
-        end)
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            if savedDisplayDistance == nil then
-                savedDisplayDistance = hum.DisplayDistanceType
-            end
-            pcall(function()
-                hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-            end)
-        end
-    else
-        for d, val in pairs(savedTransparency) do
-            if d and d.Parent then
-                pcall(function()
-                    if d:IsA("BasePart") then d.LocalTransparencyModifier = 0 end
-                    d.Transparency = val
-                end)
-            end
-        end
-        table.clear(savedTransparency)
-        if char then
-            local hum = char:FindFirstChildOfClass("Humanoid")
-            if hum and savedDisplayDistance then
-                pcall(function() hum.DisplayDistanceType = savedDisplayDistance end)
-            end
-        end
-        savedDisplayDistance = nil
-    end
-end
-
-local function refreshInvisButton()
-    invisButton.Text = invisibleActive and "INVIS: ON" or "INVIS: OFF"
-    local c = invisibleActive and COLORS.accent or COLORS.panel2
-    invisButton.BackgroundColor3 = c
-    invisButton:SetAttribute("BaseColor", c)
-end
-
-track(invisButton.MouseButton1Click:Connect(function()
-    setInvisible(not invisibleActive)
-    refreshInvisButton()
-end))
-
--- FIX: wait for the new character's root instead of a fixed 0.6s delay
-track(LP.CharacterAdded:Connect(function(char)
-    char:WaitForChild("HumanoidRootPart", 10)
-    speedOverridden = false
-    routeDirty = true
-    if invisibleActive then setInvisible(true) end
-    for _, s in pairs(targetState) do
-        if s.status ~= "Collected" then
-            s.status = "Available"
-            s.attempts = 0
-            s.retryAt = 0
-        end
-    end
-end))
-
--- ============================================================
--- State
--- ============================================================
-local state = "IDLE"
-local waveNum, wavePickups, totalPickups = 0, 0, 0
-local lastMsg = "Ready"
-local lastActive = 0
-local shuttingDown = false
-
--- ---- fast pickup pipeline: fire, keep moving, verify in the background ----
-local rangeOk, rangeFail = 0, 0
-local function effRange()
-    -- if firing from a distance never works, fall back to near-contact
-    if rangeFail >= 3 and rangeOk == 0 then return 4 end
-    return PICKUP_RANGE
-end
-
-local function fireOnce(hrp, m)
-    pcall(function() hrp.AssemblyAngularVelocity = Vector3.zero end)
-    local parts = {}
-    if m:IsA("BasePart") then
-        parts[1] = m
-    elseif m:IsA("Model") then
-        for _, d in ipairs(m:GetDescendants()) do
-            if d:IsA("BasePart") then
-                parts[#parts + 1] = d
-                if #parts >= 12 then break end
-            end
-        end
-    end
-    if #parts > 0 and firetouchinterest then
-        for _, p in ipairs(parts) do
-            pcall(function() firetouchinterest(hrp, p, 0) end)
-        end
-        task.wait()
-        for _, p in ipairs(parts) do
-            pcall(function() firetouchinterest(hrp, p, 1) end)
-        end
-    end
-    local function interact(o)
-        if o:IsA("ProximityPrompt") and o.Enabled then
-            pcall(function()
-                if fireproximityprompt then
-                    fireproximityprompt(o)
-                else
-                    o:InputHoldBegin()
-                    o:InputHoldEnd()
-                end
-            end)
-        elseif o:IsA("ClickDetector") then
-            pcall(function()
-                if fireclickdetector then fireclickdetector(o) end
-            end)
-        end
-    end
-    interact(m)
-    pcall(function()
-        for _, d in ipairs(m:GetDescendants()) do interact(d) end
-    end)
-end
-
-local function finishCollect(id, s, marker)
-    if s.status == "Collected" then return end
-    s.status = "Collected"
-    s.collected = true
-    s.collectedAt = os.clock()
-    wavePickups = wavePickups + 1
-    totalPickups = totalPickups + 1
-    DIAG.pickupsVerified = DIAG.pickupsVerified + 1
-    targetRegistry[id] = nil
-    lastMsg = "Collected " .. tostring(marker.Name)
-end
-
-local function scheduleVerify(id, s, marker, firedDist)
-    s.status = "Touching"
-    task.delay(0.35, function()
-        if s.status == "Collected" then return end
-        if markerGone(marker) then
-            finishCollect(id, s, marker)
-            if firedDist and firedDist > 5 then rangeOk = rangeOk + 1 end
-        else
-            if firedDist and firedDist > 5 then
-                rangeFail = rangeFail + 1
-                s.close = true   -- this one needs real contact next time
-            end
-            DIAG.pickupsFailed = DIAG.pickupsFailed + 1
-            s.attempts = s.attempts + 1
-            if s.attempts >= MAX_TRIES then
-                s.status = "Failed"
-                s.attempts = 0
-                s.retryAt = os.clock() + FAILED_COOLDOWN
-            else
-                s.status = "Cooldown"
-                s.retryAt = os.clock() + RETRY_COOLDOWN
-            end
-        end
-    end)
-end
-
-sweepNearby = function(hrp, skipInst)
-    local now = os.clock()
-    local range = effRange()
-    local pos = hrp.Position
-    for id, m in pairs(targetRegistry) do
-        if m ~= skipInst then
-            local s = targetState[id]
-            if s and not s.close and isEligible(id, now) then
-                local p = getPos(m)
-                if p then
-                    local d = (p - pos).Magnitude
-                    if d <= range then
-                        fireOnce(hrp, m)
-                        scheduleVerify(id, s, m, d)
-                    end
-                end
-            end
-        end
-    end
-end
-
--- ---- lake patrol: visit every grid cell when nothing is left to collect ----
-local PATROL_AFTER = 2
-local lastStream = 0
-local patrolCells, patrolIdx = {}, 0
-local function patrolStep()
-    if patrolIdx >= #patrolCells then
-        patrolCells = coverageCells()
-        patrolIdx = 0
-        if #patrolCells == 0 then
-            task.wait(0.5)
-            return
-        end
-    end
-    patrolIdx = patrolIdx + 1
-    lastMsg = string.format("Patrolling lake %d/%d", patrolIdx, #patrolCells)
-    patrolling = true
-    local r = profile("patrol", function()
-        return skateTo(patrolCells[patrolIdx], 10, nil, 25)
-    end)
-    patrolling = false
-    if r == "interrupted" then patrolIdx = patrolIdx - 1 end
-end
-
-local function rescan()
-    profile("reconcileTargetsFull", reconcileTargetsFull)
-    lastMsg = string.format("Reconciled: %d markers", DIAG.markersFound)
-end
-
-rescan()
-task.spawn(function()
-    task.wait(0.4)
-    setInvisible(true)
-    refreshInvisButton()
-end)
-
--- ============================================================
--- START / STOP / Close
--- ============================================================
-track(startStopButton.MouseButton1Click:Connect(function()
-    env.GB17_Run = not env.GB17_Run
-    if env.GB17_Run then
-        setStartButton(true)
-        rescan()
-        task.spawn(streamScan)
-        state = "WAITING"
-        lastActive = os.clock()
-        lastMsg = "Enabled — pathfinding collector"
-        setStatus("RUNNING", "Pathfinding to nearest gingerbread.", COLORS.green)
-        appendLog("Collector started.")
-    else
-        setStartButton(false)
-        state = "IDLE"
-        lastMsg = "Stopped"
-        setStatus("IDLE", "Stopped.", COLORS.amber)
-        appendLog("Collector stopped.")
-        restoreSpeed()
-        local hum, hrp = getHum(), getHRP()
-        if hum and hrp then pcall(function() hum:MoveTo(hrp.Position) end) end
-    end
-end))
-
 track(closeButton.MouseButton1Click:Connect(function()
-    if shuttingDown then return end
-    shuttingDown = true
-    env.GB17_Run = false
-    restoreSpeed()
-    local hum, hrp = getHum(), getHRP()
-    if hum and hrp then pcall(function() hum:MoveTo(hrp.Position) end) end
-    if invisibleActive then setInvisible(false) end
     disconnectAll()
     if gui and gui.Parent then gui:Destroy() end
 end))
 
 -- ============================================================
--- One collection attempt.
--- FIX: every exit path resolves the target's status (never stuck "Claimed"),
--- cooldowns use a fresh os.clock(), and "stopped"/"no-char" don't burn tries.
+-- REPLAY DATA & LOGIC
 -- ============================================================
-local function attemptTarget(id, marker, pos, dist)
-    local s = getTargetState(id)
-    s.status = "Claimed"
-    local name = tostring(marker.Name)
+local pathData = {
+  closed = true,
+  path = {
+    {-288.6,28.1,-1626.4},
+    {-288.6,28.1,-1626.4,"J"},
+    {-268.0,28.1,-1648.6},
+    {-255.6,28.1,-1653.2},
+    {-238.3,28.1,-1651.6},
+    {-232.5,28.1,-1658.3},
+    {-226.8,28.1,-1657.8},
+    {-222.3,28.1,-1658.7},
+    {-214.8,28.1,-1667.6},
+    {-206.1,28.1,-1671.2},
+    {-191.2,28.1,-1669.3},
+    {-182.5,28.1,-1664.3},
+    {-176.8,28.1,-1654.6},
+    {-174.5,28.1,-1646.6},
+    {-173.9,28.1,-1637.8},
+    {-174.1,28.1,-1630.1},
+    {-175.2,28.1,-1622.8},
+    {-176.3,28.1,-1614.6},
+    {-175.2,28.1,-1613.4},
+    {-174.8,28.1,-1613.0},
+    {-184.3,28.1,-1615.4},
+    {-197.9,28.1,-1626.8},
+    {-206.3,28.1,-1632.7},
+    {-214.4,28.1,-1635.8},
+    {-219.3,28.1,-1637.1},
+    {-203.5,28.1,-1630.1},
+    {-178.8,28.1,-1606.6},
+    {-166.2,28.1,-1601.0},
+    {-158.0,28.1,-1595.2},
+    {-154.0,28.1,-1585.9},
+    {-150.9,28.1,-1571.2},
+    {-146.7,28.1,-1560.5},
+    {-143.1,28.1,-1552.8},
+    {-136.6,28.1,-1550.3},
+    {-129.6,28.1,-1544.1},
+    {-123.9,31.1,-1528.0},
+    {-121.6,35.3,-1521.9},
+    {-120.2,41.9,-1519.1},
+    {-116.5,47.8,-1513.0},
+    {-113.4,44.4,-1507.9},
+    {-108.7,27.9,-1500.4},
+    {-106.9,28.1,-1486.9},
+    {-109.2,28.1,-1479.0},
+    {-107.0,28.1,-1475.0},
+    {-103.4,28.1,-1460.4},
+    {-104.6,39.4,-1452.9},
+    {-105.5,40.1,-1449.4},
+    {-106.9,26.2,-1441.8},
+    {-106.9,28.1,-1440.0},
+    {-106.4,28.1,-1426.5},
+    {-108.2,28.1,-1414.9},
+    {-112.3,28.1,-1403.7},
+    {-118.8,28.1,-1393.5},
+    {-123.2,28.1,-1387.0},
+    {-134.3,28.1,-1375.7},
+    {-142.0,28.1,-1367.8},
+    {-144.9,28.1,-1360.6},
+    {-145.2,28.1,-1353.5},
+    {-143.9,28.1,-1346.5},
+    {-145.1,28.1,-1335.3},
+    {-155.3,28.1,-1329.3},
+    {-165.7,28.1,-1330.0},
+    {-205.5,28.1,-1334.0},
+    {-218.5,28.1,-1328.2},
+    {-226.9,28.1,-1321.7},
+    {-233.6,28.1,-1320.3},
+    {-248.5,28.1,-1324.0},
+    {-260.7,28.1,-1323.5},
+    {-271.5,28.1,-1322.4},
+    {-281.0,28.1,-1326.1},
+    {-287.2,28.1,-1333.1},
+    {-294.3,28.1,-1341.4},
+    {-311.8,38.8,-1351.3},
+    {-318.3,42.1,-1353.6},
+    {-329.6,42.1,-1357.1},
+    {-334.8,42.1,-1359.1},
+    {-343.8,42.1,-1364.3},
+    {-355.2,42.1,-1369.7},
+    {-369.3,42.1,-1374.7},
+    {-377.7,42.1,-1375.7},
+    {-384.8,42.1,-1376.0},
+    {-394.0,42.1,-1376.3},
+    {-406.3,42.1,-1376.7},
+    {-410.8,42.1,-1376.9},
+    {-423.0,42.1,-1379.3},
+    {-430.5,42.1,-1386.8},
+    {-432.1,42.1,-1404.6},
+    {-432.3,42.1,-1411.8},
+    {-432.5,46.1,-1415.2},
+    {-433.5,46.8,-1424.6},
+    {-435.3,27.6,-1435.9},
+    {-436.0,28.1,-1456.5},
+    {-432.9,28.1,-1468.8},
+    {-429.5,28.1,-1484.3},
+    {-430.0,28.1,-1495.1},
+    {-437.9,28.1,-1509.9},
+    {-445.1,28.1,-1518.9},
+    {-450.0,28.1,-1529.0},
+    {-446.5,28.1,-1541.2},
+    {-427.7,28.1,-1552.9},
+    {-417.9,28.1,-1557.3},
+    {-410.1,28.1,-1556.8},
+    {-404.3,28.1,-1552.0},
+    {-401.1,28.1,-1544.7},
+    {-398.1,28.1,-1528.1},
+    {-396.2,28.1,-1517.4},
+    {-395.4,28.1,-1513.1},
+    {-393.7,28.1,-1504.9},
+    {-392.1,28.1,-1497.0},
+    {-390.6,28.1,-1489.5},
+    {-388.4,28.1,-1468.6},
+    {-389.3,28.1,-1459.8},
+    {-392.3,28.1,-1449.3},
+    {-394.4,28.1,-1436.7},
+    {-393.8,28.1,-1423.9},
+    {-387.4,28.1,-1408.4},
+    {-385.9,28.1,-1401.4},
+    {-388.2,28.1,-1393.7},
+    {-394.8,28.1,-1384.3},
+    {-397.5,28.1,-1372.0},
+    {-394.1,28.1,-1353.6},
+    {-390.4,28.1,-1341.7},
+    {-386.3,28.1,-1335.5},
+    {-382.7,36.3,-1331.9},
+    {-378.1,40.3,-1328.7},
+    {-370.7,37.0,-1327.7},
+    {-365.9,27.6,-1330.8},
+    {-362.7,28.1,-1335.2},
+    {-360.5,28.1,-1338.4},
+    {-356.4,28.1,-1334.3},
+    {-355.7,38.8,-1332.3},
+    {-355.8,34.1,-1328.6},
+    {-355.7,35.0,-1325.7},
+    {-342.4,36.4,-1318.2},
+    {-328.5,36.4,-1308.0},
+    {-316.1,36.4,-1300.7},
+    {-301.2,36.4,-1297.6},
+    {-290.0,36.4,-1295.5},
+    {-286.5,40.6,-1294.4},
+    {-277.7,41.2,-1292.7},
+    {-269.6,29.0,-1291.6},
+    {-265.3,28.1,-1291.0},
+    {-259.5,28.1,-1290.2},
+    {-235.2,28.1,-1284.9},
+    {-218.7,28.1,-1291.9},
+    {-209.7,28.2,-1298.2},
+    {-199.0,35.5,-1302.7},
+    {-194.1,38.9,-1304.5},
+    {-190.2,41.6,-1307.2},
+    {-186.0,56.2,-1310.8},
+    {-181.8,57.6,-1314.0},
+    {-172.8,27.1,-1319.8},
+    {-163.9,28.1,-1324.3},
+    {-152.7,28.1,-1336.1},
+    {-147.9,28.1,-1348.8},
+    {-148.8,28.1,-1354.8},
+    {-155.0,28.1,-1357.8},
+    {-168.1,35.7,-1353.8},
+    {-177.1,41.3,-1351.0},
+    {-183.7,54.2,-1350.7},
+    {-185.9,57.3,-1355.9},
+    {-182.8,52.3,-1361.2},
+    {-175.1,26.4,-1367.6},
+    {-169.6,28.1,-1370.7},
+    {-161.9,38.1,-1374.6},
+    {-156.6,40.3,-1377.3},
+    {-146.6,27.2,-1382.6},
+    {-140.7,28.1,-1386.8},
+    {-139.3,28.1,-1392.1},
+    {-143.4,28.1,-1403.1},
+    {-141.9,28.1,-1416.5},
+    {-135.5,33.7,-1428.7},
+    {-132.9,33.7,-1438.5},
+    {-132.2,31.0,-1442.5},
+    {-129.0,28.3,-1443.3},
+    {-129.8,32.5,-1438.0},
+    {-130.3,33.7,-1435.2},
+    {-125.0,28.1,-1445.3},
+    {-119.2,28.1,-1466.2},
+    {-118.8,28.1,-1478.3},
+    {-120.7,28.1,-1489.2},
+    {-127.8,28.1,-1502.9},
+    {-133.9,28.1,-1521.5},
+    {-138.1,28.1,-1532.7},
+    {-143.5,28.1,-1553.0},
+    {-143.9,34.7,-1553.8},
+    {-149.7,48.7,-1550.7},
+    {-152.9,34.4,-1548.9},
+    {-155.3,35.1,-1550.8},
+    {-156.5,31.5,-1556.2},
+    {-157.2,28.1,-1561.6},
+    {-161.4,28.1,-1572.8},
+    {-166.5,28.1,-1582.1},
+    {-173.4,28.1,-1596.2},
+    {-174.6,28.1,-1603.5},
+    {-177.9,28.1,-1619.1},
+    {-181.0,28.1,-1620.4},
+    {-204.9,28.1,-1619.7},
+    {-211.1,38.4,-1616.5},
+    {-217.1,39.9,-1615.0},
+    {-225.2,27.6,-1618.0},
+    {-233.0,28.1,-1624.3},
+    {-243.0,28.1,-1626.1},
+    {-272.7,28.1,-1616.9},
+    {-289.4,28.1,-1603.7},
+    {-318.7,27.7,-1598.9,"L"},
+    {-326.6,25.5,-1598.9,"J"},
+    {-328.4,28.1,-1598.9},
+    {-350.1,28.1,-1598.2},
+    {-353.8,28.1,-1592.3},
+    {-353.7,28.1,-1589.2},
+    {-347.9,40.4,-1581.3},
+    {-348.2,36.8,-1575.7},
+    {-351.9,25.4,-1571.1},
+    {-353.4,28.3,-1570.1},
+    {-359.4,28.1,-1569.2},
+    {-365.8,28.1,-1573.1},
+    {-370.2,28.1,-1590.6},
+    {-374.9,28.1,-1595.8},
+    {-378.8,28.1,-1597.3},
+    {-390.4,28.1,-1600.9},
+    {-397.3,28.1,-1605.2},
+    {-400.3,28.1,-1610.9},
+    {-397.8,28.1,-1621.4},
+    {-393.5,28.1,-1631.7},
+    {-388.4,28.1,-1636.9},
+    {-378.3,28.1,-1640.4},
+    {-366.9,28.1,-1635.8},
+    {-358.6,31.3,-1629.3},
+    {-349.3,34.1,-1617.6},
+    {-345.8,30.9,-1608.2},
+    {-345.7,28.1,-1601.8},
+    {-352.1,28.1,-1585.8},
+    {-366.2,28.1,-1572.1},
+    {-389.4,28.1,-1563.3},
+    {-391.4,28.1,-1559.8},
+    {-391.2,28.1,-1553.6},
+    {-386.0,28.1,-1546.9},
+    {-368.3,28.1,-1538.3},
+    {-360.4,28.1,-1538.8},
+    {-350.9,28.1,-1545.1},
+    {-347.1,28.1,-1554.8},
+    {-347.8,28.1,-1562.5},
+    {-350.6,28.1,-1569.4},
+    {-365.3,28.1,-1585.4},
+    {-357.9,28.1,-1582.1},
+    {-328.9,28.1,-1601.2},
+    {-293.4,28.1,-1613.5},
+    {-297.1,28.1,-1621.5},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-292.7,28.1,-1626.4},
+    {-284.2,28.1,-1631.3},
+  }
+}
 
-    local function fail(msg)
-        s.attempts = s.attempts + 1
-        if s.attempts >= MAX_TRIES then
-            s.status = "Failed"
-            s.attempts = 0
-            s.retryAt = os.clock() + FAILED_COOLDOWN
-        else
-            s.status = "Cooldown"
-            s.retryAt = os.clock() + RETRY_COOLDOWN
-        end
-        lastMsg = msg
+local running = false
+local bv, bg
+local loops = 0
+local currentIndex = 1
+local totalPoints = #pathData.path
+
+local function getHRP()
+    local c = LP.Character
+    return c and c:FindFirstChild("HumanoidRootPart")
+end
+
+local function getHumanoid()
+    local c = LP.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function jump()
+    local hum = getHumanoid()
+    if hum then
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
     end
+end
 
-    local timeout = math.max(MOVE_TIMEOUT, dist / (SKATE_SPEED * 0.5) + 4)
-    local radius = s.close and 3 or effRange()
-    local result = profile("skateTo", function()
-        return skateTo(pos, timeout, marker, radius)
-    end)
+local function stopReplayInternal()
+    running = false
+    if bv then bv:Destroy(); bv = nil end
+    if bg then bg:Destroy(); bg = nil end
+    setStartButton(false)
+    setStatus("IDLE", "Stopped.", COLORS.amber)
+    appendLog("Replay stopped.")
+end
 
-    if result == "stopped" or result == "no-char" then
-        s.status = "Available"
+local function startReplayInternal()
+    local hrp = getHRP()
+    if not hrp then
+        warn("[Replayer] No character found!")
         return
     end
 
-    if result == "arrived" then
-        local h = getHRP()
-        if not h then
-            s.status = "Available"
-            return
-        end
-        local d = (pos - h.Position).Magnitude
-        fireOnce(h, marker)
-        scheduleVerify(id, s, marker, d)
-        lastActive = os.clock()
-    elseif result == "no-path" then
-        fail("No path → " .. name)
-    else
-        fail(tostring(result or "error") .. " → " .. name)
-    end
-end
+    -- Clean up existing
+    if bv then bv:Destroy(); bv = nil end
+    if bg then bg:Destroy(); bg = nil end
 
--- ============================================================
--- Main loop
--- ============================================================
-task.spawn(function()
-    local lastUi = 0
-    while gui.Parent and not shuttingDown do
-        local okMain, errMain = pcall(function()
-            local now = os.clock()
+    -- Create controllers
+    bv = Instance.new("BodyVelocity")
+    bv.MaxForce = Vector3.new(400000, 400000, 400000)
+    bv.P = 15000
+    bv.Parent = hrp
 
-            local interval = (next(targetRegistry) == nil)
-                and TARGET_RECONCILE_INTERVAL_EMPTY or TARGET_RECONCILE_INTERVAL
-            if now - lastReconcile > interval then
-                profile("reconcileTargetsFull", reconcileTargetsFull)
-            end
-            if LP.Character ~= lastChar then
-                lastChar = LP.Character
-                profile("reconcileTargetsFull", reconcileTargetsFull)
-            end
+    bg = Instance.new("BodyGyro")
+    bg.MaxTorque = Vector3.new(400000, 400000, 400000)
+    bg.P = 15000
+    bg.D = 1000
+    bg.Parent = hrp
 
-            if env.GB17_Run then
-                local hrp = getHRP()
-                if hrp then
-                    if state == "IDLE" then
-                        state = "WAITING"
-                        lastActive = now
-                    elseif state == "WAITING" then
-                        local eligible = countEligible(os.clock())
-                        if eligible > 0 then
-                            waveNum = waveNum + 1
-                            wavePickups = 0
-                            lastActive = os.clock()
-                            state = "COLLECTING"
-                            lastMsg = "Wave #" .. waveNum .. " (" .. eligible .. " eligible)"
-                            appendLog("Wave #" .. waveNum .. " — " .. eligible .. " eligible")
-                        else
-                            lastMsg = "Waiting for eligible markers..."
-                            if PATROL_WHEN_EMPTY and os.clock() - lastActive > PATROL_AFTER then
-                                patrolStep()
-                            else
-                                if workspace.StreamingEnabled and os.clock() - lastStream > 15 then
-                                    lastStream = os.clock()
-                                    task.spawn(streamScan)
-                                end
-                                task.wait(0.15)
-                            end
-                        end
-                    elseif state == "COLLECTING" then
-                        local id, marker, pos, dist = profile("nextFromRoute", function()
-                            return nextFromRoute(hrp.Position)
-                        end)
-                        if id and marker and pos then
-                            attemptTarget(id, marker, pos, dist)
-                        else
-                            if os.clock() - lastActive > 1.0 then
-                                pruneDead()
-                                if countRegistry() == 0 then
-                                    state = "WAITING"
-                                    appendLog("All markers collected — waiting for respawn")
-                                else
-                                    lastMsg = "All markers on cooldown — waiting"
-                                    task.wait(1.0)
-                                end
-                            end
-                            task.wait(0.15)
-                        end
-                    end
-                else
-                    task.wait(0.25)
-                end
-            else
-                state = "IDLE"
-                task.wait(0.25)
-            end
-        end)
-        if not okMain and errMain then
-            local errStr = tostring(errMain)
-            if DIAG.lastError ~= errStr then
-                DIAG.lastError = errStr
-                appendLog("ERR: " .. errStr:sub(1, 80))
-            end
-        end
-
-        if os.clock() - lastUi > 0.3 then
-        lastUi = os.clock()
-        pcall(function()
-            DIAG.markersFound = countRegistry()
-            statMarkers.Text = tostring(DIAG.markersFound)
-            statWave.Text    = tostring(waveNum)
-            statPicks.Text   = tostring(totalPickups)
-
-            if env.GB17_Run then
-                if state == "COLLECTING" then
-                    setStatus("COLLECTING", lastMsg, COLORS.green)
-                elseif state == "WAITING" then
-                    setStatus("WAITING", lastMsg, COLORS.amber)
-                else
-                    setStatus("RUNNING", lastMsg, COLORS.green)
-                end
-            end
-        end)
-        end
-        task.wait()
+    -- Snap to start if enabled
+    if env.GS_SnapStart then
+        local firstPoint = pathData.path[1]
+        hrp.CFrame = CFrame.new(firstPoint[1], firstPoint[2], firstPoint[3])
+        task.wait(0.1)
     end
 
-    disconnectAll()
-end)
-
-appendLog("Dashboard ready (pathfinding collector).")
-setStatus("IDLE", "Ready. Press START to begin.", COLORS.amber)
-refreshInvisButton()
-
-if env.GB17_Run then
+    running = true
+    currentIndex = 1
+    loops = 0
     setStartButton(true)
+    setStatus("RUNNING", "Replaying path...", COLORS.green)
+    appendLog("Replay started.")
+
+    task.spawn(function()
+        while running and currentIndex <= totalPoints do
+            local hrpCurrent = getHRP()
+            if not hrpCurrent then
+                stopReplayInternal()
+                break
+            end
+
+            local point = pathData.path[currentIndex]
+            local targetPos = Vector3.new(point[1], point[2], point[3])
+            local flags = point[4] or ""
+
+            -- Jump logic
+            if flags:find("J") or flags:find("U") then
+                jump()
+            end
+
+            -- Move logic
+            local direction = (targetPos - hrpCurrent.Position).Unit
+            bv.Velocity = direction * currentSpeed
+
+            -- Look ahead
+            if currentIndex < totalPoints then
+                local nextPoint = pathData.path[currentIndex + 1]
+                local nextPos = Vector3.new(nextPoint[1], nextPoint[2], nextPoint[3])
+                bg.CFrame = CFrame.lookAt(hrpCurrent.Position, nextPos)
+            else
+                bg.CFrame = CFrame.lookAt(hrpCurrent.Position, targetPos)
+            end
+
+            -- Wait for arrival or timeout
+            local maxWait = 1.5
+            local startTime = os.clock()
+            while running and (hrpCurrent.Position - targetPos).Magnitude > 3.0 do
+                if os.clock() - startTime > maxWait then
+                    break
+                end
+                task.wait(0.03)
+                hrpCurrent = getHRP()
+                if not hrpCurrent then break end
+            end
+
+            -- Update Stats
+            statWaypoint.Text = currentIndex .. "/" .. totalPoints
+            
+            currentIndex = currentIndex + 1
+            
+            -- Loop handling
+            if currentIndex > totalPoints then
+                if pathData.closed then
+                    currentIndex = 1
+                    loops = loops + 1
+                    statLoops.Text = tostring(loops)
+                    appendLog("Loop completed #" .. loops)
+                else
+                    break
+                end
+            end
+        end
+        
+        stopReplayInternal()
+        if pathData.closed then
+             appendLog("Replay finished (Looping mode).")
+        else
+             appendLog("Replay finished (End of path).")
+        end
+    end)
 end
+
+-- Button Connections
+track(startStopButton.MouseButton1Click:Connect(function()
+    if running then
+        stopReplayInternal()
+    else
+        startReplayInternal()
+    end
+end))
+
+-- Init
+setStatus("IDLE", "Ready. Press START to begin.", COLORS.amber)
+appendLog("Replayer UI loaded.")
